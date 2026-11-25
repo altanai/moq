@@ -496,7 +496,17 @@ export class Encoder {
 			// demand, such as a relay's TRACK ahead of its SUBSCRIBE or a fetch, keeps the audio
 			// retained for the subscription that follows rather than replaying all of it.
 			const subscription = track && effect.get(track.subscription);
-			this.#budget = replayBudget(subscription);
+			// TEMPORARY measurement variant: a join stating no lag replays only the codec warmup.
+			const warmup = Duration.millis(this.#config.peek()?.catalog.warmup ?? 0);
+			this.#budget = replayBudget(subscription, warmup);
+			const ranges = subscription?.ranges?.map((range) =>
+				typeof range.start === "object" && "live" in range.start
+					? `live(min ${range.start.live.min?.asMillis() ?? "none"}ms, max ${range.start.live.max?.asMillis() ?? "none"}ms)`
+					: `${String(range.start)}..${String(range.end)}`,
+			);
+			console.debug(
+				`tmp-audio track=${track?.name} sub=${subscription ? (ranges?.join(",") ?? "default") : "none"} budget=${this.#budget?.asMillis() ?? "all"}ms`,
+			);
 			// Not gated on `enabled` or `muted`: a paused rendition takes no capture, but still encodes what it retained.
 			const was = encoding;
 			encoding = !!format && !!track && !fatal && (!onDemand || subscription !== undefined);
@@ -1069,13 +1079,13 @@ export function resolve(captured: Format, selected: Codec): Resolved {
 // lite-07 is, starts from the oldest group but drops anything older than its max, so its max alone
 // bounds it. Any other range, one with an end included, is history, which wants the whole retention,
 // as does a join bounded by neither. Without a subscription nothing is replayed, so none is needed.
-function replayBudget(subscription: Moq.Track.Subscription | undefined): Duration | undefined {
+function replayBudget(subscription: Moq.Track.Subscription | undefined, warmup: Duration): Duration | undefined {
 	if (!subscription) return undefined;
 	let reach: Duration | undefined;
 	for (const range of subscription.ranges ?? [{}]) {
 		if (typeof range.start !== "object" || range.end !== undefined) return undefined;
 		const { min, max = Duration.ZERO } = range.start.live;
-		const join = max === null ? min : min === null ? max : min.min(max);
+		const join = max === null ? min : min === null ? warmup.min(max) : min.min(max);
 		if (join === null) return undefined;
 		reach = reach === undefined ? join : reach.max(join);
 	}
